@@ -1,93 +1,233 @@
-# cookbot
+# KADX Recipe RAG 검색 로직 완전 정리 🔍
 
-
-
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 전체 검색 흐름도
 
 ```
-cd existing_repo
-git remote add origin https://lab.ssafy.com/cookbot/cookbot.git
-git branch -M master
-git push -uf origin master
+사용자 질문 입력
+        ↓
+  [1단계] LLM 쿼리 분석
+        ↓
+  [2단계] 검색 모드 결정
+        ↓
+    추천 모드 ←→ 구체적 레시피 모드
+        ↓
+  [3단계] 검색 쿼리 최적화
+        ↓
+  [4단계] 벡터 검색 실행
+        ↓
+  [5단계] 제외 키워드 필터링
+        ↓
+  [6단계] 최종 결과 반환
 ```
 
-## Integrate with your tools
+## 1단계: LLM 쿼리 분석 🧠
 
-- [ ] [Set up project integrations](https://lab.ssafy.com/cookbot/cookbot/-/settings/integrations)
+### 목적
+사용자의 자연어 질문을 구조화된 데이터로 변환
 
-## Collaborate with your team
+### 추출 정보
+```python
+class RecipeQuery(BaseModel):
+    query_type: str              # "recommendation" 또는 "specific_recipe"
+    main_dish: Optional[str]     # 구체적인 요리명 ("김치찌개", "불고기")
+    preferred_ingredients: List[str]    # 선호 재료
+    excluded_ingredients: List[str]     # 제외 재료
+    cooking_method: Optional[str]       # 조리 방법 ("볶기", "끓이기")
+    difficulty: Optional[str]           # 난이도 ("쉬움", "보통", "어려움")
+    cooking_time: Optional[str]         # 조리 시간 ("15분", "30분")
+    dietary_restrictions: List[str]     # 식이 제한사항
+```
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+### 판단 기준
+- **추천 모드**: "추천", "뭐 먹을까", "골라줘" 등
+- **구체적 레시피**: "만드는 법", "레시피", "어떻게" + 구체적 요리명
+- **제외 재료**: "안들어간", "빼고", "제외"
+- **식이 제한**: "매운거 빼고", "아이가 먹을 수 있는"
 
-## Test and Deploy
+### 예시
+```
+입력: "매운거 빼고 초보자도 할 수 있는 요리 추천해줘"
+출력: {
+  "query_type": "recommendation",
+  "main_dish": null,
+  "excluded_ingredients": ["매운거"],
+  "difficulty": "쉬움",
+  "dietary_restrictions": ["매운거 빼고"]
+}
+```
 
-Use the built-in continuous integration in GitLab.
+## 2단계: 검색 모드 결정 🎯
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+### 추천 모드 (Recommendation)
+- **목적**: 다양한 옵션 제시
+- **특징**: k=3, 다양성 우선
+- **사용 사례**: "뭐 먹을까?", "요리 추천"
 
-***
+### 구체적 레시피 모드 (Specific Recipe)
+- **목적**: 정확한 레시피 찾기
+- **특징**: k=1, 정확도 우선
+- **사용 사례**: "김치찌개 만드는 법", "불고기 레시피"
 
-# Editing this README
+## 3단계: 검색 쿼리 최적화 ✨
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+### LLM 기반 쿼리 생성
+```python
+def generate_search_query(self, query_info: RecipeQuery, original_question: str) -> str:
+    """LLM으로 Pinecone 검색에 최적화된 쿼리 생성"""
+```
 
-## Suggestions for a good README
+### 최적화 원칙
+1. **부정적 표현 → 긍정적 표현**
+   - "매운거 빼고" → "부드럽고 담백한"
+2. **구체적이고 명확한 키워드 사용**
+3. **검색하고 싶은 내용에 집중**
+4. **한국어로 자연스럽게 작성**
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+### 변환 예시
+```
+원본: "매운거 빼고 아이가 먹을 수 있는 음식"
+최적화: "부드럽고 담백한 아이 음식 레시피"
 
-## Name
-Choose a self-explaining name for your project.
+원본: "간단한 요리 추천"
+최적화: "간단한 요리 레시피"
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+원본: "김치찌개 만드는 법"
+최적화: "김치찌개 레시피"
+```
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+## 4단계: 벡터 검색 실행 🔍
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+### 추천 모드 검색
+```python
+def recommendation_search(self, question: str, query_info: RecipeQuery, k: int):
+    # MMR(Maximal Marginal Relevance) 검색으로 다양성 확보
+    candidates = self.vector_store.max_marginal_relevance_search(
+        search_query,
+        k=k*2,              # 필터링을 위한 여유분
+        fetch_k=k*4,        # 초기 후보 수 (제외 키워드 있으면 k*8)
+        lambda_mult=0.7     # 다양성 vs 관련성 균형
+    )
+```
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+### 구체적 레시피 검색
+```python
+def specific_recipe_search(self, question: str, query_info: RecipeQuery, k: int):
+    # 일반 유사도 검색으로 정확도 우선
+    results = self.vector_store.similarity_search(
+        search_query, 
+        k=search_k    # 제외 키워드 있으면 k*10
+    )
+```
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+### 검색 전략
+- **추천 모드**: MMR 검색 → 다양성 확보
+- **구체적 모드**: 유사도 검색 → 정확도 우선
+- **제외 키워드 있을 때**: 더 많은 후보 검색 후 필터링
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+## 5단계: 제외 키워드 필터링 🚫
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+### 키워드 확장 맵핑
+```python
+ingredient_map = {
+    "매운거": ["매운", "매콤", "얼얼", "청양고추", "고추기름", "마라", "할라피뇨", "스파이시", "고춧가루"],
+    "짠거": ["짠", "염분", "젓갈", "장아찌", "절임", "소금"],
+    "단거": ["단", "설탕", "꿀", "시럽", "달콤", "당분"]
+}
+```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+### 필터링 과정
+1. **키워드 수집**: excluded_ingredients + dietary_restrictions
+2. **키워드 확장**: 매핑 테이블로 관련 키워드 추가
+3. **문서 필터링**: 제목과 내용에서 키워드 검사
+4. **결과 정리**: 필터링된 문서만 반환
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+### 예시
+```
+입력: "매운거 빼고"
+확장: ["매운", "매콤", "얼얼", "청양고추", "고추기름", ...]
+필터링: 이 키워드들이 포함된 레시피 제외
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## 6단계: 최종 결과 반환 📥
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+### 추천 모드 결과
+- **개수**: 최대 3개
+- **다양성**: 서로 다른 카테고리 우선
+- **형태**: 간단한 소개 + 선택 옵션
 
-## License
-For open source projects, say how it is licensed.
+### 구체적 레시피 결과
+- **개수**: 1개 (가장 관련도 높은)
+- **정확성**: 질문과 가장 유사한 레시피
+- **형태**: 상세한 조리법
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+## 실제 동작 예시 🎬
+
+### 예시 1: 추천 질문
+```
+질문: "초보자도 할 수 있는 요리 추천해줘"
+
+1단계: LLM 분석
+   → query_type: "recommendation"
+   → difficulty: "쉬움"
+
+2단계: 추천 모드 선택
+   → k=3, 다양성 우선
+
+3단계: 쿼리 최적화
+   → "초보자용 요리 레시피"
+
+4단계: MMR 검색
+   → fetch_k=12, k=6 후보 검색
+
+5단계: 필터링 (없음)
+
+6단계: 3개 결과 반환
+   → ['국/탕', '메인반찬', '양식'] 다양한 카테고리
+```
+
+### 예시 2: 제외 키워드가 있는 질문
+```
+질문: "매운거 빼고 아이가 먹을 수 있는 음식"
+
+1단계: LLM 분석
+   → query_type: "recommendation"
+   → excluded_ingredients: ["매운거"]
+   → dietary_restrictions: ["아이가 먹을 수 있는"]
+
+2단계: 추천 모드 선택
+
+3단계: 쿼리 최적화
+   → "부드럽고 담백한 아이 음식 레시피"
+
+4단계: MMR 검색 (확장)
+   → fetch_k=24 (더 많은 후보)
+
+5단계: 매운 음식 필터링
+   → 매운 키워드 포함 레시피 제외
+
+6단계: 필터링된 3개 결과 반환
+```
+
+## 핵심 특징 요약 ⭐
+
+### 1. **지능적 의도 파악**
+- LLM이 사용자 질문을 자동 분석
+- 추천 vs 구체적 레시피 자동 분류
+
+### 2. **적응적 검색 전략**
+- 추천: MMR로 다양성 확보
+- 구체적: 유사도 검색으로 정확도 우선
+
+### 3. **고급 필터링**
+- "매운거 빼고" 같은 자연어를 정확히 처리
+- 키워드 확장으로 놓치는 항목 최소화
+
+### 4. **검색 쿼리 최적화**
+- LLM이 부정문을 긍정문으로 변환
+- Pinecone 검색에 최적화된 키워드 생성
+
+### 5. **동적 검색 범위 조정**
+- 제외 조건이 있으면 더 많은 후보 검색
+- 필터링 후 원하는 개수만큼 반환
+
+이 검색 로직으로 사용자의 자연어 질문을 정확히 이해하고, 가장 적절한 레시피를 찾아 제공할 수 있습니다! 🍳
