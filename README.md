@@ -120,7 +120,7 @@ npm run dev
 ```
 
 #### 5. 웹 인터페이스 접속
-- **메인 웹 인터페이스**: http://localhost:8000/docs
+- **메인 웹 인터페이스**: https://cookbot-taupe.vercel.app
 - **백엔드 API 문서**: http://localhost:8000/docs
 - **시스템 상태 확인**: http://localhost:8000/health
 
