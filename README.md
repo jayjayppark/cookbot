@@ -131,7 +131,8 @@ BackEnd/
 ├── main.py                 # FastAPI 웹 서버
 ├── rag_system.py          # LLM 기반 RAG 시스템 핵심 로직
 ├── pineconeUpload.py   # 데이터 업로드 시스템 (실행 필요 X)
-├── rag_evaluator.py    # 정량 평가 (pinecone dataset 기반)
+├── rag_evaluator.py    # 정성 평가 (pinecone dataset 기반)
+├── ragas_rag_evaluator.py    # 정량 평가 (RAGAS 기반)
 ├── data/
 │   └── 241226.csv         # KADX 레시피 원본 데이터
 ├── .env                   # API 키 설정 파일 (setup시 자동 생성)
