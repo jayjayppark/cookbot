@@ -1,233 +1,196 @@
-# KADX Recipe RAG 검색 로직 완전 정리 🔍
+# KADX Recipe RAG 챗봇
 
-## 전체 검색 흐름도
+농식품 빅데이터 거래소(KADX) 레시피 데이터를 기반으로 한 지능형 요리 추천 챗봇입니다. LLM 기반 RAG(Retrieval-Augmented Generation) 시스템으로 사용자의 자연어 질문을 이해하고 맞춤형 레시피를 제공합니다.
 
+## 프로젝트 소개
+
+### 핵심 기능
+- **지능형 의도 분석**: LLM이 사용자 질문을 자동으로 분석하여 "추천 요청"과 "구체적 레시피 요청"을 구분
+- **적응형 검색 전략**: 질문 유형에 따라 다양성 중심(MMR) 또는 정확도 중심(유사도) 검색 자동 적용
+- **고급 필터링**: "매운거 빼고", "아이가 먹을 수 있는" 등 자연어 제외 조건을 정확히 처리
+- **쿼리 최적화**: LLM이 부정문을 긍정문으로 변환하여 검색 성능 향상
+
+### 시스템 구조
+
+#### 1. 데이터 준비 과정
+```
+KADX CSV 파일 (1000+ 레시피)
+    ↓
+10000recipe.com에서 조리순서 크롤링
+    ↓  
+텍스트를 4000자씩 청크로 분할 (overlap: 100)
+    ↓
+각 청크를 4096차원 벡터로 변환 (Upstage Solar Embedding)
+    ↓
+Pinecone 클라우드 데이터베이스에 저장
+```
+
+#### 2. 챗봇 동작 과정
 ```
 사용자 질문 입력
-        ↓
-  [1단계] LLM 쿼리 분석
-        ↓
-  [2단계] 검색 모드 결정
-        ↓
-    추천 모드 ←→ 구체적 레시피 모드
-        ↓
-  [3단계] 검색 쿼리 최적화
-        ↓
-  [4단계] 벡터 검색 실행
-        ↓
-  [5단계] 제외 키워드 필터링
-        ↓
-  [6단계] 최종 결과 반환
+    ↓
+[1단계] LLM 쿼리 분석 (의도 파악 + 정보 추출)
+    ↓
+[2단계] 검색 모드 결정 (추천 vs 구체적 레시피)
+    ↓
+[3단계] 검색 쿼리 최적화 (LLM 기반)
+    ↓
+[4단계] 적응형 벡터 검색 실행
+    ↓
+[5단계] 제외 키워드 필터링
+    ↓
+[6단계] Solar Pro LLM이 자연스러운 답변 생성
+    ↓
+사용자에게 최종 답변 전달
 ```
 
-## 1단계: LLM 쿼리 분석 🧠
+### 핵심 기술 스택
+- **벡터 DB**: Pinecone (Serverless, AWS us-east-1, cosine 메트릭)
+- **임베딩**: Upstage Solar Embedding (solar-embedding-1-large, 4096차원)
+- **LLM**: Upstage Solar Pro (한국어 특화)
+- **웹 서버**: FastAPI
+- **RAG 프레임워크**: LangChain
+- **검색 알고리즘**: MMR (다양성) + Similarity Search (정확도)
 
-### 목적
-사용자의 자연어 질문을 구조화된 데이터로 변환
+### RAG 파이프라인 설계
 
-### 추출 정보
-```python
-class RecipeQuery(BaseModel):
-    query_type: str              # "recommendation" 또는 "specific_recipe"
-    main_dish: Optional[str]     # 구체적인 요리명 ("김치찌개", "불고기")
-    preferred_ingredients: List[str]    # 선호 재료
-    excluded_ingredients: List[str]     # 제외 재료
-    cooking_method: Optional[str]       # 조리 방법 ("볶기", "끓이기")
-    difficulty: Optional[str]           # 난이도 ("쉬움", "보통", "어려움")
-    cooking_time: Optional[str]         # 조리 시간 ("15분", "30분")
-    dietary_restrictions: List[str]     # 식이 제한사항
+#### 데이터 최적화
+- **Chunk Size**: 4000 (레시피 전체 내용 포함)
+- **Overlap**: 100 (문맥 연결성 유지)
+
+#### 스마트 Retriever
+- **LLM 기반 쿼리 분석**: RecipeQuery 모델로 구조화된 정보 추출
+- **적응형 검색 전략**:
+  - **추천 모드**: MMR 검색, k=3, fetch_k=k×4~8, λ=0.7 (다양성 중심)
+  - **구체적 레시피 모드**: Similarity 검색, k=1, fetch_k=k×10 (정확도 중심)
+- **지능형 필터링**: 제외 조건 시 키워드 확장 + 다단계 필터링
+
+#### LLM 프롬프트 설계
+```
+당신은 한국 요리 전문가이자 친근한 요리 도우미입니다.
+답변 스타일:
+✅ 존댓말로 친근하게 답변
+✅ 재료와 조리과정을 명확히 구분하여 설명
+✅ 조리팁과 대안 재료 제안
+✅ 난이도와 소요시간 명시
+✅ 추천 질문이면 여러 옵션을 간단히 소개
+✅ 구체적 레시피 질문이면 상세한 조리법 제공
 ```
 
-### 판단 기준
-- **추천 모드**: "추천", "뭐 먹을까", "골라줘" 등
-- **구체적 레시피**: "만드는 법", "레시피", "어떻게" + 구체적 요리명
-- **제외 재료**: "안들어간", "빼고", "제외"
-- **식이 제한**: "매운거 빼고", "아이가 먹을 수 있는"
+## 사용법
 
-### 예시
-```
-입력: "매운거 빼고 초보자도 할 수 있는 요리 추천해줘"
-출력: {
-  "query_type": "recommendation",
-  "main_dish": null,
-  "excluded_ingredients": ["매운거"],
-  "difficulty": "쉬움",
-  "dietary_restrictions": ["매운거 빼고"]
-}
-```
+### 배포된 서비스
+**데모 사이트**: https://cookbot-taupe.vercel.app
 
-## 2단계: 검색 모드 결정 🎯
+### 로컬 실행 방법
 
-### 추천 모드 (Recommendation)
-- **목적**: 다양한 옵션 제시
-- **특징**: k=3, 다양성 우선
-- **사용 사례**: "뭐 먹을까?", "요리 추천"
+#### 1. 환경 설정
+**⚠️ 주의:  Python 3.12.7 버전과 Node.js가 필요합니다.**
+```bash
+# Windows
+setup.bat
 
-### 구체적 레시피 모드 (Specific Recipe)
-- **목적**: 정확한 레시피 찾기
-- **특징**: k=1, 정확도 우선
-- **사용 사례**: "김치찌개 만드는 법", "불고기 레시피"
-
-## 3단계: 검색 쿼리 최적화 ✨
-
-### LLM 기반 쿼리 생성
-```python
-def generate_search_query(self, query_info: RecipeQuery, original_question: str) -> str:
-    """LLM으로 Pinecone 검색에 최적화된 쿼리 생성"""
+# Mac/Linux
+pip install -r requirements.txt
 ```
 
-### 최적화 원칙
-1. **부정적 표현 → 긍정적 표현**
-   - "매운거 빼고" → "부드럽고 담백한"
-2. **구체적이고 명확한 키워드 사용**
-3. **검색하고 싶은 내용에 집중**
-4. **한국어로 자연스럽게 작성**
-
-### 변환 예시
-```
-원본: "매운거 빼고 아이가 먹을 수 있는 음식"
-최적화: "부드럽고 담백한 아이 음식 레시피"
-
-원본: "간단한 요리 추천"
-최적화: "간단한 요리 레시피"
-
-원본: "김치찌개 만드는 법"
-최적화: "김치찌개 레시피"
+#### 2. API 키 설정
+`.env` 파일에 다음 내용 추가:
+```env
+UPSTAGE_API_KEY=your_upstage_api_key_here
+PINECONE_API_KEY=your_pinecone_api_key_here
 ```
 
-## 4단계: 벡터 검색 실행 🔍
+#### 3. 서버 실행
+```bash
+# Windows
+run.bat
 
-### 추천 모드 검색
-```python
-def recommendation_search(self, question: str, query_info: RecipeQuery, k: int):
-    # MMR(Maximal Marginal Relevance) 검색으로 다양성 확보
-    candidates = self.vector_store.max_marginal_relevance_search(
-        search_query,
-        k=k*2,              # 필터링을 위한 여유분
-        fetch_k=k*4,        # 초기 후보 수 (제외 키워드 있으면 k*8)
-        lambda_mult=0.7     # 다양성 vs 관련성 균형
-    )
+# Mac/Linux
+python main.py
 ```
 
-### 구체적 레시피 검색
-```python
-def specific_recipe_search(self, question: str, query_info: RecipeQuery, k: int):
-    # 일반 유사도 검색으로 정확도 우선
-    results = self.vector_store.similarity_search(
-        search_query, 
-        k=search_k    # 제외 키워드 있으면 k*10
-    )
+#### 4. 프론트엔드 설정 및 실행
+```bash
+# Node.js 패키지 설치
+npm install
+
+# 프론트엔드 개발 서버 실행
+npm run dev
 ```
 
-### 검색 전략
-- **추천 모드**: MMR 검색 → 다양성 확보
-- **구체적 모드**: 유사도 검색 → 정확도 우선
-- **제외 키워드 있을 때**: 더 많은 후보 검색 후 필터링
+#### 5. 웹 인터페이스 접속
+- **메인 웹 인터페이스**: http://localhost:8000/docs
+- **백엔드 API 문서**: http://localhost:8000/docs
+- **시스템 상태 확인**: http://localhost:8000/health
 
-## 5단계: 제외 키워드 필터링 🚫
+## 📁 프로젝트 구조
 
-### 키워드 확장 맵핑
-```python
-ingredient_map = {
-    "매운거": ["매운", "매콤", "얼얼", "청양고추", "고추기름", "마라", "할라피뇨", "스파이시", "고춧가루"],
-    "짠거": ["짠", "염분", "젓갈", "장아찌", "절임", "소금"],
-    "단거": ["단", "설탕", "꿀", "시럽", "달콤", "당분"]
-}
+```
+BackEnd/
+├── main.py                 # FastAPI 웹 서버
+├── rag_system.py          # LLM 기반 RAG 시스템 핵심 로직
+├── pineconeUpload.py   # 데이터 업로드 시스템 (실행 필요 X)
+├── rag_evaluator.py    # 정량 평가 (pinecone dataset 기반)
+├── data/
+│   └── 241226.csv         # KADX 레시피 원본 데이터
+├── .env                   # API 키 설정 파일 (setup시 자동 생성)
+├── requirements.txt       # Python 패키지 목록
+├── setup.bat             # Windows 자동 환경 설정
+├── run.bat               # Windows 서버 실행
+├── test.bat              # Windows 테스트 실행
+└── README.md             # 프로젝트 문서
+```    
+
+```
+Frontend/                   # 프론트엔드 (Vue.js)
+├── public/               # 정적 파일
+├── src/
+│   ├── assets/           # 스타일 및 리소스
+│   │   ├── base.css      # 기본 CSS 변수
+│   │   ├── main.css      # 메인 스타일
+│   │   └── logo.svg      # 로고 파일
+│   ├── components/
+│   │   └── ingredient.vue # 재료 입력 컴포넌트
+│   ├── App.vue           # 메인 채팅 인터페이스
+│   └── main.js           # Vue 앱 진입점
+├── .vscode/              # VS Code 설정
+│   └── extensions.json   # 추천 확장프로그램
+├── package.json          # Node.js 패키지 목록
+├── package-lock.json     # 패키지 버전 잠금
+├── vite.config.js        # Vite 설정 (포트 3000, API 프록시)
+├── jsconfig.json         # JavaScript 설정
+└── index.html            # HTML 템플릿
 ```
 
-### 필터링 과정
-1. **키워드 수집**: excluded_ingredients + dietary_restrictions
-2. **키워드 확장**: 매핑 테이블로 관련 키워드 추가
-3. **문서 필터링**: 제목과 내용에서 키워드 검사
-4. **결과 정리**: 필터링된 문서만 반환
+## 주요 특징
 
-### 예시
-```
-입력: "매운거 빼고"
-확장: ["매운", "매콤", "얼얼", "청양고추", "고추기름", ...]
-필터링: 이 키워드들이 포함된 레시피 제외
-```
+### 데이터
+- **출처**: 농식품 빅데이터 거래소(KADX) 공식 레시피 데이터
+- **규모**: 1000+ 한국 전통 및 현대 레시피
+- **품질**: 10000recipe.com에서 크롤링한 상세 조리순서 포함
 
-## 6단계: 최종 결과 반환 📥
+### 질문 유형 지원
+- **레시피 요청**: "김치찌개 만드는 법", "불고기 레시피"
+- **재료별 요리**: "돼지고기 들어간 요리", "감자 요리"
+- **조건별 요리**: "초보자용", "15분 이내", "매운거 빼고"
+- **상황별 추천**: "아이 반찬", "다이어트 음식", "간단한 안주"
 
-### 추천 모드 결과
-- **개수**: 최대 3개
-- **다양성**: 서로 다른 카테고리 우선
-- **형태**: 간단한 소개 + 선택 옵션
+### 답변 품질
+- **정확성**: 실제 농식품 빅데이터 거래소 데이터 기반
+- **실용성**: 구체적인 재료량과 조리순서 제공
+- **친근함**: 한국어 특화 LLM으로 자연스러운 대화
 
-### 구체적 레시피 결과
-- **개수**: 1개 (가장 관련도 높은)
-- **정확성**: 질문과 가장 유사한 레시피
-- **형태**: 상세한 조리법
+## API 엔드포인트
 
-## 실제 동작 예시 🎬
+- `POST /chat` - 메인 챗봇 대화
+- `POST /search` - 레시피 검색
+- `GET /health` - 시스템 상태 확인
+- `GET /categories` - 카테고리 목록 조회
+- `GET /stats` - 시스템 통계 정보
 
-### 예시 1: 추천 질문
-```
-질문: "초보자도 할 수 있는 요리 추천해줘"
+자세한 API 문서는 `/docs` 엔드포인트에서 확인할 수 있습니다.
 
-1단계: LLM 분석
-   → query_type: "recommendation"
-   → difficulty: "쉬움"
+## 시스템 아키텍처
 
-2단계: 추천 모드 선택
-   → k=3, 다양성 우선
-
-3단계: 쿼리 최적화
-   → "초보자용 요리 레시피"
-
-4단계: MMR 검색
-   → fetch_k=12, k=6 후보 검색
-
-5단계: 필터링 (없음)
-
-6단계: 3개 결과 반환
-   → ['국/탕', '메인반찬', '양식'] 다양한 카테고리
-```
-
-### 예시 2: 제외 키워드가 있는 질문
-```
-질문: "매운거 빼고 아이가 먹을 수 있는 음식"
-
-1단계: LLM 분석
-   → query_type: "recommendation"
-   → excluded_ingredients: ["매운거"]
-   → dietary_restrictions: ["아이가 먹을 수 있는"]
-
-2단계: 추천 모드 선택
-
-3단계: 쿼리 최적화
-   → "부드럽고 담백한 아이 음식 레시피"
-
-4단계: MMR 검색 (확장)
-   → fetch_k=24 (더 많은 후보)
-
-5단계: 매운 음식 필터링
-   → 매운 키워드 포함 레시피 제외
-
-6단계: 필터링된 3개 결과 반환
-```
-
-## 핵심 특징 요약 ⭐
-
-### 1. **지능적 의도 파악**
-- LLM이 사용자 질문을 자동 분석
-- 추천 vs 구체적 레시피 자동 분류
-
-### 2. **적응적 검색 전략**
-- 추천: MMR로 다양성 확보
-- 구체적: 유사도 검색으로 정확도 우선
-
-### 3. **고급 필터링**
-- "매운거 빼고" 같은 자연어를 정확히 처리
-- 키워드 확장으로 놓치는 항목 최소화
-
-### 4. **검색 쿼리 최적화**
-- LLM이 부정문을 긍정문으로 변환
-- Pinecone 검색에 최적화된 키워드 생성
-
-### 5. **동적 검색 범위 조정**
-- 제외 조건이 있으면 더 많은 후보 검색
-- 필터링 후 원하는 개수만큼 반환
-
-이 검색 로직으로 사용자의 자연어 질문을 정확히 이해하고, 가장 적절한 레시피를 찾아 제공할 수 있습니다! 🍳
+이 프로젝트는 단순한 벡터 검색을 넘어서 **사용자의 의도를 이해하고 상황에 맞는 최적의 검색 전략을 적용하는 지능형 RAG 시스템**입니다. LLM을 활용한 쿼리 분석과 적응형 검색으로 사용자 경험을 크게 향상시켰습니다.

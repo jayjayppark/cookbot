@@ -153,8 +153,8 @@ REM Create .env file
 if not exist .env (
     (
         echo # KADX Recipe RAG Environment Variables
-        echo UPSTAGE_API_KEY=up_cthSHtyz4AkckUr2vH6mYlUh38wBN
-        echo PINECONE_API_KEY=pcsk_41X3Kz_Gxcess3rKA1GNSw9HZXRkpLW3zRoi9i7KdPbKfvWC4xfuidE8bwfQ6FCWLDUNhx
+        echo UPSTAGE_API_KEY=your_upstage_api_key_here
+        echo PINECONE_API_KEY=your_pinecone_api_key_here
         echo HOST=127.0.0.1
         echo PORT=8000
         echo CSV_FILE_PATH=.\data\241226.csv
